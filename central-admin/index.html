@@ -1,0 +1,1290 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TheMaker Central Admin Dashboard</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui; background: #0b1424; color: #eef3fc; }
+  body { margin: 0 auto; max-width: 860px; padding: 32px 20px; }
+  h1 { margin: 0 0 20px; } h2 { margin-top: 0; font-size: 1.2rem; }
+  section, form { background: #142238; border: 1px solid #2c3c54; border-radius: 16px; padding: 20px; margin: 16px 0; }
+  label { display: grid; gap: 6px; margin-bottom: 14px; }
+  input, select, button { font: inherit; border: 1px solid #42546f; border-radius: 8px; padding: 9px; }
+  input, select { background: #0b1424; color: inherit; min-width: 0; }
+  button { cursor: pointer; color: white; background: #233956; }
+  button.primary { background: #ae2545; border-color: #ae2545; }
+  button:disabled { opacity: .55; cursor: wait; }
+  article { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 9px 0; border-top: 1px solid #314259; }
+  article img { width: 56px; height: 80px; object-fit: cover; border-radius: 6px; }
+  article select { width: 100%; } #status { min-height: 1.5em; color: #ffbeca; }
+  header { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  details { border-top: 1px solid #314259; padding: 10px 0; }
+  summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+  .style-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 0; }
+  .style-row label { display: flex; align-items: center; gap: 6px; margin: 0; }
+  .style-row input { width: 6em; }
+</style>
+<main>
+  <header><h1>TheMaker Central Admin Dashboard</h1><button id="logout" hidden>Sign out</button></header>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="login">
+    <h2>Sign in</h2>
+    <label>Email<input name="email" type="email" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Sign in</button>
+  </form>
+  <div id="dashboard" hidden>
+    <label>App<select id="app"></select></label>
+    <form id="add-collection" hidden>
+      <h2>Add Preppy collection</h2>
+      <label>Name<input name="name" maxlength="80" required></label>
+      <button class="primary">Add collection</button>
+    </form>
+    <form id="upload">
+      <h2>Add wallpaper</h2>
+      <label>Collection<select name="collection" required></select></label>
+      <label>Image<input name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+      <button class="primary">Publish wallpaper</button>
+    </form>
+    <div id="studio-admin" hidden>
+      <form id="add-style">
+        <h2>Add Style Studio preset</h2>
+        <label>Name<input name="styleName" maxlength="80" required></label>
+        <label>Collection<select name="collection" required></select></label>
+        <label>Lock screen<select name="lock" required></select></label>
+        <label>Home screen<select name="home" required></select></label>
+        <label>Initials position (%)<input name="position" type="number" min="18" max="85" value="56" required></label>
+        <label>Initials color<select name="ink">
+          <option value="3">Automatic</option><option value="0">Cherry red</option>
+          <option value="1">Soft pink</option><option value="2">Plum</option>
+        </select></label>
+        <button class="primary">Publish style</button>
+      </form>
+      <section><h2>Studio styles</h2><p>Lower order numbers appear first in a collection.</p><div id="styles"></div></section>
+    </div>
+    <section id="ringtones-admin" hidden>
+      <h2>Ringtones</h2>
+      <form id="add-ringtone">
+        <label>Name<input name="ringtoneName" maxlength="80" required></label>
+        <label>WAV audio<input name="audio" type="file" accept=".wav,audio/wav" required></label>
+        <button class="primary">Publish ringtone</button>
+      </form>
+      <div id="ringtone-items"></div>
+    </section>
+    <section><h2>Wallpapers</h2><div id="items"></div></section>
+  </div>
+</main>
+<script>
+'use strict';
+const project = 'https://evoqcttbpxmgfidfidih.supabase.co';
+const publishableKey = 'sb_publishable_0DVb5Uw8YtTY7lFyTA0agA_u4TAmseO';
+const bucket = '/storage/v1/object/wallpaper-images/';
+const publicBucket = '/storage/v1/object/public/wallpaper-images/';
+const login = document.querySelector('#login');
+const addCollection = document.querySelector('#add-collection');
+const studioAdmin = document.querySelector('#studio-admin');
+const addStyle = document.querySelector('#add-style');
+const styles = document.querySelector('#styles');
+const upload = document.querySelector('#upload');
+const app = document.querySelector('#app');
+const logout = document.querySelector('#logout');
+const dashboard = document.querySelector('#dashboard');
+const status = document.querySelector('#status');
+const items = document.querySelector('#items');
+let token;
+let collections = [];
+let busy = false;
+let pendingUpload;
+
+async function request(path, { method = 'GET', body, headers = {} } = {}) {
+  const json = body !== undefined && !(body instanceof Blob);
+  const response = await fetch(project + path, {
+    method,
+    signal: AbortSignal.timeout(body instanceof Blob ? 60000 : 12000),
+    body: json ? JSON.stringify(body) : body,
+    headers: {
+      apikey: publishableKey,
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(json ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+    },
+  });
+  const content = await response.text();
+  let data;
+  try { data = content ? JSON.parse(content) : null; }
+  catch { data = null; }
+  if (!response.ok) {
+    if (response.status === 401 && token) {
+      signOut();
+      throw new Error('Session expired. Sign in again.');
+    }
+    const error = new Error(data?.message || data?.msg || data?.error_description || 'Request failed (' + response.status + ').');
+    error.code = data?.error_code || data?.code;
+    throw error;
+  }
+  return data;
+}
+
+function option(value, name) {
+  const element = document.createElement('option');
+  element.value = value;
+  element.textContent = name;
+  return element;
+}
+
+function signOut() {
+  token = undefined;
+  pendingUpload = undefined;
+  dashboard.hidden = true;
+  logout.hidden = true;
+  login.hidden = false;
+  addCollection.reset();
+  addStyle.reset();
+  styles.replaceChildren();
+  upload.reset();
+  items.replaceChildren();
+}
+
+async function perform(action) {
+  if (busy) return;
+  busy = true;
+  status.textContent = '';
+  const controls = [...document.querySelectorAll('button, input, select')];
+  controls.forEach(control => control.disabled = true);
+  try {
+    await action();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    busy = false;
+    controls.forEach(control => control.disabled = false);
+  }
+}
+
+function appFilter() {
+  return 'app_id=eq.' + encodeURIComponent(app.value);
+}
+
+const ringtoneAdmin = document.querySelector('#ringtones-admin');
+const addRingtone = document.querySelector('#add-ringtone');
+const ringtoneItems = document.querySelector('#ringtone-items');
+const ringtoneTable = '/rest/v1/preppy_ringtones';
+const ringtoneStorage = '/storage/v1/object/preppy-ringtones/';
+
+async function loadRingtones() {
+  try {
+    const rows = await request(ringtoneTable + '?app_id=eq.preppy&select=id,name,published,sort_order&order=sort_order,id');
+    ringtoneItems.replaceChildren();
+    if (!rows.length) ringtoneItems.textContent = 'No uploaded ringtones yet.';
+    for (const row of rows) {
+      const line = document.createElement('div');
+      line.className = 'style-row';
+      const name = document.createElement('input');
+      name.value = row.name;
+      name.maxLength = 80;
+      name.setAttribute('aria-label', 'Ringtone name');
+      const order = document.createElement('input');
+      order.type = 'number';
+      order.min = '0';
+      order.max = '2147483647';
+      order.value = row.sort_order;
+      order.setAttribute('aria-label', 'Ringtone order');
+      const update = fields => perform(async () => {
+        const result = await request(ringtoneTable + '?id=eq.' + encodeURIComponent(row.id), {
+          method: 'PATCH', body: fields, headers: { Prefer: 'return=representation' },
+        });
+        if (result?.length !== 1) throw new Error('Could not update the ringtone.');
+        await loadRingtones();
+      });
+      const save = document.createElement('button');
+      save.textContent = 'Save name and order';
+      save.onclick = () => {
+        if (!name.value.trim() || !Number.isInteger(order.valueAsNumber) || !order.checkValidity()) {
+          status.textContent = 'Enter a name and a valid order.';
+          return;
+        }
+        update({ name: name.value.trim(), sort_order: order.valueAsNumber });
+      };
+      const toggle = document.createElement('button');
+      toggle.textContent = row.published ? 'Hide' : 'Publish';
+      toggle.onclick = () => update({ published: !row.published });
+      line.append(name, order, save, toggle);
+      ringtoneItems.append(line);
+    }
+  } catch (error) {
+    ringtoneItems.textContent = 'Could not load ringtones: ' + error.message;
+  }
+}
+
+addRingtone.onsubmit = event => {
+  event.preventDefault();
+  const name = addRingtone.elements.ringtoneName.value.trim();
+  const file = addRingtone.elements.audio.files[0];
+  perform(async () => {
+    if (app.value !== 'preppy' || !name || !file) return;
+    const header = new TextDecoder().decode(await file.slice(0, 12).arrayBuffer());
+    if (file.size > 5 * 1024 * 1024 || !header.startsWith('RIFF') || header.slice(8) !== 'WAVE') {
+      throw new Error('Choose a WAV file up to 5 MB.');
+    }
+    const id = crypto.randomUUID();
+    await request(ringtoneStorage + id + '.wav', {
+      method: 'POST', body: file, headers: { 'Content-Type': 'audio/wav' },
+    });
+    await request(ringtoneTable, { method: 'POST', body: { id, name, published: true } });
+    addRingtone.reset();
+    await loadRingtones();
+    status.textContent = 'Ringtone published.';
+  });
+};
+
+async function loadApp() {
+  studioAdmin.hidden = app.value !== 'preppy';
+  ringtoneAdmin.hidden = app.value !== 'preppy';
+  addRingtone.reset();
+  ringtoneItems.replaceChildren();
+  addCollection.hidden = app.value !== 'preppy';
+  items.replaceChildren();
+  upload.elements.collection.replaceChildren();
+  collections = await request('/rest/v1/wallpaper_collections?' + appFilter() + '&select=id,name,sort_order&order=sort_order,id');
+  upload.elements.collection.replaceChildren(...collections.map(row => option(row.id, row.name)));
+  await loadWallpapers();
+  if (app.value === 'preppy') await loadRingtones();
+}
+
+function collectionSections(container, rows) {
+  const expanded = new Set(
+    [...container.querySelectorAll('details[open]')].map(section => section.dataset.key),
+  );
+  container.replaceChildren();
+  const ids = new Set(rows.map(row => row.collection_id));
+  const sections = new Map();
+  for (const group of collections) {
+    if (!ids.has(group.id)) continue;
+    const section = document.createElement('details');
+    section.dataset.key = app.value + ':' + group.id;
+    section.open = expanded.has(section.dataset.key);
+    const summary = document.createElement('summary');
+    summary.textContent = group.name + ' (' + rows.filter(row => row.collection_id === group.id).length + ')';
+    section.append(summary);
+    sections.set(group.id, section);
+    container.append(section);
+  }
+  return sections;
+}
+
+async function loadWallpapers() {
+  const rows = await request('/rest/v1/wallpapers?' + appFilter() + '&select=id,collection_id,thumbnail_path,published,sort_order&order=' + (app.value === 'preppy' ? 'sort_order.asc,id.asc' : 'created_at.desc') );
+  const sections = collectionSections(items, rows);
+  if (rows.length === 0) items.textContent = 'No wallpapers in the online catalog yet.';
+  if (app.value === 'preppy') {
+    addStyle.elements.collection.replaceChildren(...collections.map(row => option(row.id, row.name)));
+    const published = rows.filter(row => row.published);
+    for (const field of ['lock', 'home']) {
+      const select = addStyle.elements[field];
+      const previous = select.value;
+      select.replaceChildren(
+        option('', 'Choose a published wallpaper'),
+        ...published.map(row => option(row.id,
+          (collections.find(group => group.id === row.collection_id)?.name ?? '') + ' · ' + row.id.slice(0, 8))),
+      );
+      if (published.some(row => row.id === previous)) select.value = previous;
+    }
+  }
+  for (const row of rows) {
+    const card = document.createElement('article');
+    const thumbnail = document.createElement('img');
+    thumbnail.alt = '';
+    thumbnail.loading = 'lazy';
+    thumbnail.src = project + publicBucket + row.thumbnail_path.split('/').map(encodeURIComponent).join('/');
+    const collection = document.createElement('select');
+    collection.setAttribute('aria-label', 'Collection for ' + row.id);
+    collection.replaceChildren(...collections.map(group => option(group.id, group.name)));
+    collection.value = row.collection_id;
+    collection.onchange = () => perform(async () => {
+      const next = collection.value;
+      collection.value = row.collection_id;
+      await update(row.id, { collection_id: next });
+      await loadWallpapers();
+    });
+    const visibility = document.createElement('button');
+    visibility.textContent = row.published ? 'Hide' : 'Publish';
+    visibility.onclick = () => perform(async () => {
+      await update(row.id, { published: !row.published });
+      await loadWallpapers();
+      status.textContent = row.published ? 'Wallpaper hidden.' : 'Wallpaper published.';
+    });
+    card.append(thumbnail, collection, visibility);
+    if (app.value === 'preppy') {
+      const order = document.createElement('input');
+      order.type = 'number';
+      order.min = '0';
+      order.max = '2147483647';
+      order.value = row.sort_order;
+      order.setAttribute('aria-label', 'Display order for ' + row.id);
+      order.onchange = () => perform(async () => {
+        const next = order.valueAsNumber;
+        order.value = row.sort_order;
+        if (!Number.isInteger(next) || next < 0 || next > 2147483647) {
+          throw new Error('Enter a valid display order.');
+        }
+        await update(row.id, { sort_order: next });
+        await loadWallpapers();
+      });
+      card.append(order);
+    }
+    (sections.get(row.collection_id) ?? items).append(card);
+  }
+  if (app.value === 'preppy') await loadStyles();
+}
+
+async function updateStyle(id, fields) {
+  const rows = await request(
+    '/rest/v1/preppy_styles?app_id=eq.preppy&id=eq.' + encodeURIComponent(id),
+    { method: 'PATCH', body: fields, headers: { Prefer: 'return=representation' } },
+  );
+  if (rows?.length !== 1) throw new Error('The style could not be updated.');
+}
+
+async function loadStyles() {
+  try {
+    const rows = await request('/rest/v1/preppy_styles?app_id=eq.preppy&select=id,name,collection_id,published,sort_order&order=sort_order,id');
+    const sections = collectionSections(styles, rows);
+    if (rows.length === 0) styles.textContent = 'No Studio styles yet.';
+    for (const row of rows) {
+      const line = document.createElement('div');
+      line.className = 'style-row';
+      const name = document.createElement('strong');
+      name.textContent = row.name;
+      const label = document.createElement('label');
+      label.textContent = 'Order';
+      const order = document.createElement('input');
+      order.type = 'number';
+      order.min = '0';
+      order.max = '2147483647';
+      order.value = row.sort_order;
+      order.setAttribute('aria-label', 'Display order for ' + row.name);
+      order.onchange = () => perform(async () => {
+        const next = order.valueAsNumber;
+        order.value = row.sort_order;
+        if (!Number.isInteger(next) || next < 0 || next > 2147483647) {
+          throw new Error('Enter a valid display order.');
+        }
+        await updateStyle(row.id, { sort_order: next });
+        await loadStyles();
+        status.textContent = 'Studio style order saved.';
+      });
+      label.append(order);
+      const button = document.createElement('button');
+      button.textContent = row.published ? 'Hide' : 'Publish';
+      button.onclick = () => perform(async () => {
+        await updateStyle(row.id, { published: !row.published });
+        await loadStyles();
+      });
+      line.append(name, label, button);
+      (sections.get(row.collection_id) ?? styles).append(line);
+    }
+  } catch (error) {
+    styles.textContent = 'Could not load Studio styles: ' + error.message;
+  }
+}
+
+addStyle.onsubmit = event => {
+  event.preventDefault();
+  const fields = addStyle.elements;
+  perform(async () => {
+    if (app.value !== 'preppy') return;
+    const name = fields.styleName.value.trim();
+    if (!name) throw new Error('Enter a style name.');
+    await request('/rest/v1/preppy_styles', {
+      method: 'POST',
+      body: {
+        app_id: 'preppy', name, collection_id: fields.collection.value,
+        lock_id: fields.lock.value, home_id: fields.home.value,
+        position: fields.position.valueAsNumber / 100,
+        ink: Number(fields.ink.value), published: true,
+      },
+    });
+    addStyle.reset();
+    await loadStyles();
+    status.textContent = 'Studio style published.';
+  });
+};
+
+async function update(id, fields) {
+  const rows = await request('/rest/v1/wallpapers?' + appFilter() + '&id=eq.' + encodeURIComponent(id), {
+    method: 'PATCH', body: fields, headers: { Prefer: 'return=representation' },
+  });
+  if (rows.length !== 1) throw new Error('The wallpaper could not be updated.');
+}
+
+async function webp(image, maxWidth, maxHeight, quality) {
+  const ratio = Math.min(1, maxWidth / image.width, maxHeight / image.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * ratio));
+  canvas.height = Math.max(1, Math.round(image.height * ratio));
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', quality));
+  if (blob?.type !== 'image/webp') throw new Error('Use Chrome or Edge to prepare WebP images.');
+  return { blob, width: canvas.width, height: canvas.height };
+}
+
+// BEGIN DASHBOARD CAPTCHA
+async function dashboardPasswordSession(request, email, password) {
+  const path = '/auth/v1/token?grant_type=password';
+  const body = { email, password };
+  try {
+    return await request(path, { method: 'POST', body });
+  } catch (error) {
+    if (error.code !== 'captcha_failed') throw error;
+  }
+  return request(path, {
+    method: 'POST',
+    body: { ...body, gotrue_meta_security: { captcha_token: await dashboardCaptcha() } },
+  });
+}
+
+async function dashboardCaptcha() {
+  const origin = 'https://abdelhadialazzazi-tech.github.io';
+  const frame = document.createElement('iframe');
+  frame.title = 'Dashboard sign-in verification';
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  frame.referrerPolicy = 'no-referrer';
+  frame.style.cssText = 'border:0;width:min(420px,80vw);height:290px;display:block';
+  const dialog = document.createElement('dialog');
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+  dialog.append(frame, cancel);
+
+  return new Promise((resolve, reject) => {
+    let channel;
+    const finish = (token) => {
+      clearTimeout(timeout);
+      channel?.port1.close();
+      dialog.remove();
+      if (token) resolve(token);
+      else reject(new Error('Dashboard verification was cancelled or unavailable.'));
+    };
+    const timeout = setTimeout(() => finish(), 120000);
+    dialog.addEventListener('close', () => finish(), { once: true });
+    cancel.addEventListener('click', () => finish(), { once: true });
+    frame.addEventListener('load', () => {
+      channel?.port1.close();
+      channel = new MessageChannel();
+      channel.port1.onmessage = ({ data }) => {
+        if (typeof data === 'string' && /^\S{1,2048}$/.test(data)) finish(data);
+      };
+      frame.contentWindow.postMessage('river-dashboard-captcha', origin, [channel.port2]);
+    });
+    frame.src = origin + '/app-policies/river-plate/captcha.html?client=dashboard&lang=en';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+// END DASHBOARD CAPTCHA
+login.onsubmit = event => {
+  event.preventDefault();
+  const email = login.elements.email.value.trim();
+  const password = login.elements.password.value;
+  perform(async () => {
+    try {
+      const session = await dashboardPasswordSession(request, email, password);
+      token = session.access_token;
+      const membership = await request('/rest/v1/wallpaper_admins?select=user_id');
+      if (!membership.length) throw new Error('This account has no wallpaper admin access.');
+      const apps = await request('/rest/v1/wallpaper_apps?select=id,name&order=name');
+      app.replaceChildren(...apps.map(row => option(row.id, row.name)));
+      login.reset();
+      login.hidden = true;
+      dashboard.hidden = false;
+      logout.hidden = false;
+    } catch (error) {
+      signOut();
+      throw error;
+    }
+    await loadApp();
+  });
+};
+
+logout.onclick = () => perform(async () => {
+  try { await request('/auth/v1/logout', { method: 'POST' }); }
+  finally { signOut(); }
+});
+app.onchange = () => perform(loadApp);
+
+addCollection.onsubmit = event => {
+  event.preventDefault();
+  const name = addCollection.elements.name.value.trim();
+  perform(async () => {
+    if (app.value !== 'preppy' || !name) throw new Error('Choose Preppy and enter a collection name.');
+    const sortOrder = Math.max(0, ...collections.map(row => row.sort_order)) + 10;
+    await request('/rest/v1/wallpaper_collections', {
+      method: 'POST',
+      body: { app_id: 'preppy', id: crypto.randomUUID(), name, sort_order: sortOrder },
+    });
+    addCollection.reset();
+    await loadApp();
+    status.textContent = 'Preppy collection added.';
+  });
+};
+
+upload.onsubmit = event => {
+  event.preventDefault();
+  const file = upload.elements.image.files[0];
+  const appId = app.value;
+  const collection = upload.elements.collection.value;
+  perform(async () => {
+    if (!file || !appId || !collection) throw new Error('Choose an app, a collection, and an image.');
+    if (file.size > 25 * 1024 * 1024) throw new Error('Choose an image smaller than 25 MB.');
+    if (!pendingUpload || pendingUpload.file !== file ||
+        pendingUpload.appId !== appId || pendingUpload.collection !== collection) {
+      const image = await createImageBitmap(file);
+      try {
+        const thumbnail = await webp(image, 360, 640, .82);
+        const full = await webp(image, 1440, 2560, .91);
+        pendingUpload = { file, appId, collection, id: crypto.randomUUID(), thumbnail, full, uploaded: new Set() };
+      } finally { image.close(); }
+    }
+    const draft = pendingUpload;
+    const prefix = encodeURIComponent(appId) + '/' + draft.id;
+    const thumbnailPath = prefix + '/thumbnail.webp';
+    const imagePath = prefix + '/wallpaper.webp';
+    for (const [path, variant] of [[thumbnailPath, draft.thumbnail], [imagePath, draft.full]]) {
+      if (draft.uploaded.has(path)) continue;
+      await request(bucket + path, {
+        method: 'POST', body: variant.blob, headers: { 'Content-Type': 'image/webp' },
+      });
+      draft.uploaded.add(path);
+    }
+    await request('/rest/v1/wallpapers', {
+      method: 'POST',
+      body: {
+        app_id: appId, id: draft.id, collection_id: collection,
+        thumbnail_path: thumbnailPath, image_path: imagePath,
+        width: draft.full.width, height: draft.full.height, published: true,
+      },
+    });
+    pendingUpload = undefined;
+    upload.elements.image.value = '';
+    await loadWallpapers();
+    status.textContent = 'Wallpaper published.';
+  });
+};
+// BEGIN RIVER PLATE FAN CONTENT
+// Embedded in the Central Wallpaper Dashboard. Uses its existing app, token and request().
+(() => {
+  'use strict';
+  const host = document.querySelector('#dashboard');
+  const mount = document.createElement('section');
+  mount.id = 'fan-content-admin';
+  const types = ['news','history','player','legend','historic','achievement','fact','on_this_day'];
+  const names = ['News','Club history','Player story','Legend','Historic moment','Achievement','Fact','On this day'];
+  let generation = 0;
+  let table = 'fan_editorial';
+
+  function node(tag, text) {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+  function button(text, run) {
+    const b = node('button', text);
+    b.type = 'button';
+    b.addEventListener('click', run);
+    return b;
+  }
+  function field(parent, label, {type='text', value='', required=false}={}) {
+    const wrapper = node('label', label);
+    const input = node(type==='textarea' ? 'textarea' : 'input');
+    if (type!=='textarea') input.type=type;
+    if (type==='checkbox') input.checked=Boolean(value);
+    else input.value=value??'';
+    input.required=required;
+    wrapper.append(input);
+    parent.append(wrapper);
+    return input;
+  }
+  function pair(parent, label, value, required=false, type='text') {
+    const es=field(parent,label+' · Español (Argentina)',{type,value:value?.['es-AR'],required});
+    const en=field(parent,label+' · English',{type,value:value?.en});
+    return () => ({'es-AR':es.value.trim(),en:en.value.trim()});
+  }
+  function localTime(value) {
+    if (!value) return '';
+    const date=new Date(value);
+    return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  const iso=(value)=>new Date(value).toISOString();
+  const appQuery=()=>'?app_id=eq.'+encodeURIComponent(app.value);
+
+  const status=node('p');
+  status.setAttribute('role','status');
+  const panel=node('div');
+  panel.hidden=true;
+  const list=node('div');
+  const formHost=node('div');
+  panel.append(status,list,formHost);
+  const mode=node('select');
+  mode.setAttribute('aria-label','Content type');
+  for (const [key,title] of [['fan_editorial','News and editorial'],['fan_polls','Fan polls']]) {
+    const option=node('option',title); option.value=key; mode.append(option);
+  }
+  mode.addEventListener('change',()=>{table=mode.value; void load();});
+  const queue=node('select');
+  queue.setAttribute('aria-label','Publication queue');
+  for (const [key,title] of [['all','All items'],['draft','Drafts'],['scheduled','Scheduled'],['visible','Published or open'],['closed','Closed polls']]) {
+    const option=node('option',title); option.value=key; queue.append(option);
+  }
+  queue.addEventListener('change',()=>void load());
+  mount.append(node('h2','Editorial and fan polls'),
+    button('Open editorial tools',()=>{panel.hidden=false; void load();}),panel);
+  panel.prepend(mode,queue);
+  host.append(mount);
+  function reset() {
+    generation++;
+    panel.hidden=true;
+    list.replaceChildren();
+    formHost.replaceChildren();
+    status.textContent='';
+  }
+  app.addEventListener('change', reset);
+  new MutationObserver(() => { if(host.hidden)reset(); }).observe(host,{attributes:true,attributeFilter:['hidden']});
+
+  async function load() {
+    if (!token || !app.value) return;
+    const revision=++generation;
+    const source=table;
+    list.replaceChildren();
+    formHost.replaceChildren();
+    status.textContent='Loading…';
+    try {
+      const isoNow=new Date().toISOString();
+      const start=source==='fan_editorial'?'published_at':'opens_at';
+      const filters={
+        all:'',
+        draft:'&published=eq.false',
+        scheduled:'&published=eq.true&'+start+'=gt.'+encodeURIComponent(isoNow),
+        visible:'&published=eq.true&'+start+'=lte.'+encodeURIComponent(isoNow)
+          +(source==='fan_polls'?'&closes_at=gt.'+encodeURIComponent(isoNow):''),
+        closed:'&published=eq.true&closes_at=lte.'+encodeURIComponent(isoNow),
+      };
+      queue.options[4].disabled=source!=='fan_polls';
+      if(queue.value==='closed' && source!=='fan_polls') queue.value='all';
+      const order=queue.value==='scheduled'?start+'.asc,id.asc':'sort_order.asc,id.asc';
+      const entries=await request('/rest/v1/'+source+appQuery()+filters[queue.value]+'&order='+order+'&limit=500');
+      if (revision!==generation) return;
+      status.textContent=entries.length+' items';
+      list.append(button('Add item',()=>edit(source,{},revision)));
+      for(const item of entries) {
+        const card=node('div');
+        const title=item.title ?? item.question;
+        card.append(node('strong',title?.['es-AR'] || title?.en || item.id));
+        const when=Date.parse(item[start]);
+        const closed=source==='fan_polls' && Date.parse(item.closes_at)<=Date.parse(isoNow);
+        const state=!item.published?'Draft':when>Date.parse(isoNow)?'Scheduled':closed?'Closed':'Published';
+        card.append(node('span',' · '+state));
+        if (Number.isFinite(when) && item.published) {
+          const time=node('time',new Date(when).toLocaleString());
+          time.dateTime=new Date(when).toISOString();
+          card.append(document.createTextNode(' · '),time);
+        }
+        card.append(button('Edit',()=>edit(source,item,revision)));
+        card.append(button('Review publishing',()=>review(source,item.id,revision)));
+        list.append(card);
+      }
+    } catch {
+      if(revision!==generation) return;
+      status.textContent='Editorial tools are unavailable. Check the fan-content migration and admin access.';
+    }
+  }
+
+  async function review(source,id,revision) {
+    const selectedApp=app.value;
+    if(revision!==generation||!token||!selectedApp)return;
+    const base={app_id:selectedApp,kind:source==='fan_editorial'?'article':'poll',id};
+    const invoke=(input)=>request('/functions/v1/fan-editorial-workflow',{method:'POST',body:{...base,...input}});
+    try{
+      const snapshot=await invoke({action:'review'});
+      if(revision!==generation||app.value!==selectedApp)return;
+      const item=snapshot.item;
+      const panel=node('article');
+      panel.append(node('h3','Review this revision'),node('pre',JSON.stringify({
+        title:item.title??item.question,body:item.body,options:item.options,
+        source:item.source_url,starts:item.published_at??item.opens_at,closes:item.closes_at,
+      },null,2)));
+      const actions=node('div');
+      let busy=false;
+      async function transition(action) {
+        if(busy||revision!==generation||app.value!==selectedApp)return;
+        if(action!=='approve'&&!window.confirm(action==='schedule'
+          ?'Publish this approved revision at its scheduled time?':'Retract this revision?'))return;
+        busy=true;
+        for(const choice of actions.children) choice.disabled=true;
+        try{
+          await invoke({action,revision:snapshot.revision});
+          if(revision!==generation)return;
+          await load();
+          status.textContent=action==='approve'?'Revision approved. Reopen publishing to schedule it.'
+            :action==='schedule'?'Approved revision scheduled.':'Revision retracted.';
+        }catch{if(revision===generation)status.textContent='Action unavailable. Reopen the review to check its revision and publishing approval.';}
+        finally{
+          busy=false;
+          for(const choice of actions.children)choice.disabled=false;
+        }
+      }
+      if(item.published) actions.append(button('Retract',()=>transition('retract')));
+      else actions.append(button('Approve revision',()=>transition('approve')),button('Schedule approved revision',()=>transition('schedule')));
+      panel.append(actions);
+      formHost.replaceChildren(panel);
+    }catch{if(revision===generation)status.textContent='Revision review is unavailable.';}
+  }
+
+  function edit(source,item,revision) {
+    const currentApp=app.value;
+    if(revision!==generation || !token) return;
+    const form=node('form');
+    const editorial=source==='fan_editorial';
+    form.append(node('h3',item.id?'Edit item':'Add item'));
+    const title=pair(form,editorial?'Title':'Question',item.title??item.question,true);
+    const cover=field(form,'Cover image URL (HTTPS)',{type:'url',value:item.cover_url});
+    const order=field(form,'Display order',{type:'number',value:item.sort_order??0,required:true});
+    const featured=field(form,'Featured',{type:'checkbox',value:item.featured});
+    const published=field(form,'Published or scheduled',{type:'checkbox',value:item.published});
+    let specifics;
+    if(editorial) {
+      const type=node('select');
+      types.forEach((key,i)=>{const option=node('option',names[i]);option.value=key;type.append(option);});
+      type.value=item.content_type??'news';
+      const label=node('label','Content type');label.append(type);form.append(label);
+      const summary=pair(form,'Summary',item.summary,false,'textarea');
+      const body=pair(form,'Body',item.body,true,'textarea');
+      const sourceName=field(form,'Source name',{value:item.source_name});
+      const sourceUrl=field(form,'Source URL (HTTPS)',{type:'url',value:item.source_url});
+      const publish=field(form,'Publication time (local)',{type:'datetime-local',value:localTime(item.published_at??new Date()),required:true});
+      const anniversary=field(form,'Anniversary / original event date',{type:'date',value:item.anniversary});
+      specifics=()=>({
+        content_type:type.value,title:title(),summary:summary(),body:body(),
+        source_name:sourceName.value.trim()||null,source_url:sourceUrl.value.trim()||null,
+        published_at:iso(publish.value),anniversary:anniversary.value||null,
+      });
+    } else {
+      const open=field(form,'Opens (local time)',{type:'datetime-local',value:localTime(item.opens_at??new Date()),required:true});
+      const close=field(form,'Closes (local time)',{type:'datetime-local',value:localTime(item.closes_at??new Date(Date.now()+86400000)),required:true});
+      const options=node('div');
+      form.append(node('h3','Poll options'),options);
+      const entries=[];
+      function addOption(option={}) {
+        if(entries.length>=10) return;
+        const controls=node('fieldset');
+        const name=pair(controls,'Option',option.title,true);
+        const image=field(controls,'Option image URL (HTTPS)',{type:'url',value:option.image_url});
+        const entry={ id:option.id??crypto.randomUUID(), name, image };
+        entries.push(entry);
+        controls.append(button('Remove option',()=>{
+          if(entries.length<=2)return;
+          entries.splice(entries.indexOf(entry),1);
+          controls.remove();
+        }));
+        options.append(controls);
+      }
+      (item.options??[{},{}]).forEach(addOption);
+      form.append(button('Add option',()=>addOption()));
+      specifics=()=>({question:title(),opens_at:iso(open.value),closes_at:iso(close.value),
+        options:entries.map(entry=>({id:entry.id,title:entry.name(),image_url:entry.image.value.trim()||null}))});
+    }
+    const save=node('button','Save');
+    save.className='primary';
+    form.append(save,button('Cancel',()=>formHost.replaceChildren()));
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      if(!token || revision!==generation || currentApp!==app.value) return;
+      save.disabled=true;
+      try {
+        const value={app_id:currentApp,cover_url:cover.value.trim()||null,
+          sort_order:Number(order.value),featured:featured.checked,published:published.checked,...specifics()};
+        const filter=item.id?appQuery()+'&id=eq.'+encodeURIComponent(item.id):'';
+        const saved=await request('/rest/v1/'+source+filter,{method:item.id?'PATCH':'POST',body:value,
+          headers:{Prefer:'return=representation'}});
+        if(saved.length!==1) throw Error('Item no longer belongs to this app.');
+        if(revision===generation) await load();
+      } catch(error) {
+        if(revision===generation) status.textContent=error.message;
+      } finally {save.disabled=false;}
+    });
+    formHost.replaceChildren(form);
+  }
+})();
+
+// Embedded in the shared dashboard, with its existing signed-in operator session.
+(() => {
+  const host=document.querySelector('#dashboard');
+  const el=(tag,text)=>{
+    const node=document.createElement(tag);
+    if(text!==undefined)node.textContent=text;
+    return node;
+  };
+  const mount=el('section');
+  mount.id='fan-notification-admin';
+  const open=el('button','Open notification tools');
+  open.type='button';
+  const container=el('div');
+  container.hidden=true;
+  const form=el('form');
+  const status=el('p');
+  status.setAttribute('role','status');
+  const history=el('div');
+  let generation=0, busy=false, requestId=null;
+  function field(caption,type='text') {
+    const label=el('label',caption),input=el('input');
+    input.type=type; label.append(input); form.append(label);
+    return input;
+  }
+  function select(caption,choices) {
+    const label=el('label',caption),input=el('select');
+    for(const [value,name] of choices){const option=el('option',name);option.value=value;input.append(option);}
+    label.append(input);form.append(label);
+    return input;
+  }
+  const delivery=select('Delivery',[['test','Test device'],['audience','App audience']]);
+  const language=select('Language',[['es','Español'],['en','English'],['both','Both languages']]);
+  const device=field('Approved test-device alias');
+  const target=select('Destination',[
+    ['general','Home'],['news','Editorial item'],['poll','Fan poll'],['match','Football match'],
+    ['wallpaper','Wallpaper'],['collection','Collection'],
+  ]);
+  const id=field('Published destination ID');
+  const sendAt=field('Schedule for (local time)','datetime-local');
+  const extraApps=field('Additional app IDs for a scheduled campaign (comma separated)');
+  const titles={es:field('Título'),en:field('Title')};
+  const bodies={es:field('Mensaje'),en:field('Message')};
+  for(const key of ['es','en']){titles[key].maxLength=100;bodies[key].maxLength=240;}
+  const submit=el('button','Send');
+  submit.className='primary';
+  form.append(submit);
+  const refresh=el('button','Refresh delivery history');
+  refresh.type='button';
+  container.append(status,form,el('h3','Delivery history'),refresh,history);
+  mount.append(el('h2','Notifications'),open,container);
+  host.append(mount);
+  function sync(){
+    const test=delivery.value==='test';
+    if(test&&language.value==='both')language.value='es';
+    language.options[2].disabled=test;
+    device.parentElement.hidden=!test;
+    device.required=test;
+    id.parentElement.hidden=target.value==='general';
+    id.required=target.value!=='general';
+    for(const key of ['es','en']){
+      const visible=language.value===key||language.value==='both';
+      for(const input of [titles[key],bodies[key]]){input.parentElement.hidden=!visible;input.required=visible;}
+    }
+  }
+  async function load(){
+    const revision=generation;
+    const scoped=app.value;
+    if(!token||!scoped||container.hidden)return;
+    history.replaceChildren();
+    try{
+      const query=new URLSearchParams({app_id:'eq.'+scoped,
+        select:'created_at,request_id,language,title,target,delivery,status,provider_status',
+        order:'created_at.desc',limit:'30'});
+      const rows=await request('/rest/v1/fan_notification_history?'+query);
+      if(revision!==generation||scoped!==app.value)return;
+      if(!rows.length)history.append(el('p','No deliveries recorded.'));
+      for(const row of rows){
+        const line=el('p');
+        line.append(el('strong',row.title),document.createTextNode(
+          ' · '+new Date(row.created_at).toLocaleString()+' · '+row.language+' · '+row.target+
+          ' · '+row.delivery+' · '+row.status+(row.provider_status?' (HTTP '+row.provider_status+')':'')));
+        history.append(line);
+      }
+      const queued=new URLSearchParams({app_id:'eq.'+scoped,select:'send_at,status,attempts',order:'send_at.desc',limit:'20'});
+      const schedules=await request('/rest/v1/fan_notification_schedule?'+queued).catch(()=>[]);
+      if(revision!==generation||scoped!==app.value)return;
+      for(const job of schedules) history.append(el('p',
+        new Date(job.send_at).toLocaleString()+' · '+job.status+' · '+job.attempts+' attempts'));
+    }catch{
+      if(revision===generation)history.append(el('p','Delivery history is unavailable until the notification migration is deployed.'));
+    }
+  }
+  function reset(){
+    generation++;
+    requestId=null;
+    experience.hidden=true;
+    experienceApp=null;
+    container.hidden=true;status.textContent='';history.replaceChildren();form.reset();sync();
+  }
+  form.addEventListener('input',()=>{sync();status.textContent='';});
+  open.addEventListener('click',()=>{container.hidden=false;sync();void load();});
+  refresh.addEventListener('click',()=>void load());
+  app.addEventListener('change',reset);
+  new MutationObserver(()=>{if(host.hidden)reset();}).observe(host,{attributes:true,attributeFilter:['hidden']});
+  form.addEventListener('submit',async(event)=>{
+    event.preventDefault();
+    if(busy||!token||!app.value)return;
+    const scheduled=Boolean(sendAt.value);
+    const apps=[app.value,...extraApps.value.split(',').map(value=>value.trim()).filter(Boolean)];
+    if(apps.length>5||new Set(apps).size!==apps.length||apps.some(value=>!/^[a-z][a-z0-9_]{0,31}$/.test(value))||
+      (!scheduled&&apps.length>1)) {
+      status.textContent='Select up to five distinct app IDs and schedule multi-app campaigns.';
+      return;
+    }
+    if((delivery.value==='audience'||apps.length>1)&&
+      !window.confirm((scheduled?'Schedule':'Send')+' the selected language audience for '+apps.join(', ')+'?'))return;
+    const revision=generation;
+    const copy={};
+    for(const key of ['es','en']){
+      if(language.value===key||language.value==='both')copy[key]={title:titles[key].value.trim(),body:bodies[key].value.trim()};
+    }
+    const idempotency=requestId??crypto.randomUUID();
+    requestId=idempotency;
+    const payload={app_id:app.value,request_id:idempotency,target:target.value,
+      id:target.value==='general'?'':id.value.trim(),delivery:delivery.value,
+      ...(delivery.value==='test'?{device:device.value.trim()}:{}),messages:copy};
+    if(scheduled)Object.assign(payload,{action:'schedule',apps,send_at:new Date(sendAt.value).toISOString()});
+    busy=true; submit.disabled=true;status.textContent='Submitting…';
+    try{
+      const result=await request('/functions/v1/fan-notify',{method:'POST',body:payload,headers:{'x-client-info':'wallpaper-admin-v3'}});
+      if(revision===generation){
+        form.reset();requestId=null;sync();
+        status.textContent=scheduled?'Scheduled for '+result.jobs+' app(s).':
+          result.results.map(x=>x.language+': '+x.status).join(' · ');
+      }
+    }catch{
+      if(revision===generation)status.textContent='Delivery could not be confirmed. Check history before choosing a new request.';
+    }finally{
+      busy=false;submit.disabled=false;
+      if(revision===generation)await load();
+    }
+  });
+  // Explicitly start a new request only after the operator chooses to discard
+  // the previous idempotency key and has checked its delivery history.
+  const next=el('button','New request');
+  next.type='button';
+  next.addEventListener('click',()=>{
+    if(busy)return;
+    requestId=null;form.reset();sync();status.textContent='';
+  });
+  form.append(next);
+  const experience=el('form');
+  experience.hidden=true;
+  const edit=el('button','Load app announcements and advertising');
+  const stop=el('button','Emergency stop notifications');
+  edit.type=stop.type='button';
+  const controls={};
+  const options=[
+    ['ads_enabled','Ads enabled'],['banners_enabled','Banners'],
+    ['native_enabled','Native ads'],['interstitials_enabled','Interstitials'],
+    ['app_open_enabled','App Open ads'],['notification_invite_enabled','Show notification invitation'],
+    ['review_enabled','Enable native Play review eligibility'],
+    ['audio_enabled','Show licensed audio library'],
+    ['announcement_published','Publish within scheduled window'],
+  ];
+  function experienceField(key,caption,type) {
+    const label=el('label',caption), input=el(type==='textarea'?'textarea':'input');
+    if(type!=='textarea')input.type=type;
+    label.append(input);
+    experience.append(label);
+    controls[key]=input;
+  }
+  for(const [key,caption] of options) experienceField(key,caption,'checkbox');
+  const bannerKeys=['home','wallpapers','matches','favorites','news','more','preview','match_details','live','standings','article','poll','studio','audio'];
+  const feedKeys=['wallpaper_feed','fixture_feed','result_feed','news_feed','poll_feed'];
+  for(const key of bannerKeys) experienceField(key+'_banner_enabled','Banner: '+key.replaceAll('_',' '),'checkbox');
+  for(const key of feedKeys) experienceField(key+'_enabled','Native: '+key.replaceAll('_',' '),'checkbox');
+  experienceField('studio_rewarded_enabled','Studio optional rewarded ad','checkbox');
+  const adLimits={
+    wallpaper_feed_interval:[8,10,10], fixture_feed_interval:[5,7,5], result_feed_interval:[5,7,5],
+    news_feed_interval:[4,6,4], poll_feed_interval:[4,6,4], interstitial_session_cap:[1,3,3],
+    app_open_cooldown_minutes:[30,1440,30],
+  };
+  for(const [key,[min,max]] of Object.entries(adLimits)){
+    experienceField(key,key.replaceAll('_',' '),'number');
+    Object.assign(controls[key],{min,max,required:true});
+  }
+  experienceField('interstitial_transitions','Transitions before interstitial','number');
+  experienceField('fullscreen_cooldown_seconds','Fullscreen cooldown in seconds','number');
+  experienceField('review_min_actions','Completed wallpaper actions before review','number');
+  experienceField('review_cooldown_days','Days between review attempts','number');
+  experienceField('studio_layouts','Studio layouts JSON','textarea');
+  experienceField('audio_tracks','Licensed audio tracks JSON','textarea');
+  experienceField('announcement_from','Starts at (local)','datetime-local');
+  experienceField('announcement_until','Ends at (local)','datetime-local');
+  for(const lang of ['es','en']){
+    experienceField('title_'+lang,'Announcement title ('+lang+')','text');
+    experienceField('body_'+lang,'Announcement message ('+lang+')','text');
+    controls['title_'+lang].maxLength=100;
+    controls['body_'+lang].maxLength=240;
+  }
+  experienceField('target','Destination type (general, news, poll, wallpaper, collection)','text');
+  experienceField('destination','Destination ID','text');
+  const saveExperience=el('button','Save app experience');
+  experience.append(saveExperience);
+  container.append(el('h3','App experience'),edit,stop,experience);
+  const logoLoad=el('button','Load football logo registry');
+  const logoForm=el('form');
+  const logoEntries=el('textarea');
+  const logoSave=el('button','Save reviewed logo metadata');
+  logoLoad.type='button';
+  logoForm.hidden=true;
+  const logoLabel=el('label','Logo metadata JSON');
+  logoLabel.append(logoEntries);
+  logoForm.append(logoLabel,logoSave);
+  container.append(el('h3','Football logos'),logoLoad,logoForm);
+  let loadedLogoApp=null;
+  app.addEventListener('change',()=>{logoForm.hidden=true;loadedLogoApp=null;});
+  logoLoad.addEventListener('click',async()=>{
+    if(!token||app.value!=='river_plate')return;
+    const revision=generation;
+    try{
+      const data=await request('/rest/v1/rpc/football_admin_logos',{method:'POST',body:{p_app:app.value}});
+      if(revision!==generation)return;
+      logoEntries.value=JSON.stringify(data,null,2);
+      loadedLogoApp=app.value;
+      logoForm.hidden=false;
+    }catch{if(revision===generation)status.textContent='Football logo registry is unavailable.';}
+  });
+  logoForm.addEventListener('submit',async(event)=>{
+    event.preventDefault();
+    if(!token||app.value!==loadedLogoApp||logoSave.disabled)return;
+    const revision=generation;
+    try{
+      const entries=JSON.parse(logoEntries.value);
+      if(!Array.isArray(entries)||entries.length>150)throw Error('Enter an array of up to 150 logos.');
+      if(entries.some(entry=>entry?.approved===true)&&
+        !window.confirm('Publish the reviewed approved logo metadata for '+loadedLogoApp+'?'))return;
+      logoSave.disabled=true;
+      await request('/rest/v1/rpc/football_admin_logos',{method:'POST',body:{p_app:loadedLogoApp,p_entries:entries}});
+      if(revision===generation)status.textContent='Football logo metadata saved.';
+    }catch{if(revision===generation)status.textContent='Check logo metadata, storage files and rights approval.';}
+    finally{logoSave.disabled=false;}
+  });
+  let experienceApp=null;
+  const localDate=(value)=>{
+    if(!value)return '';
+    const d=new Date(value);
+    return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  };
+  app.addEventListener('change',()=>{experience.hidden=true;experienceApp=null;});
+  edit.addEventListener('click',async()=>{
+    if(!token||!app.value)return;
+    const scoped=app.value, revision=generation;
+    try{
+      const [row={}]=await request('/rest/v1/fan_app_experience?app_id=eq.'+encodeURIComponent(scoped)+'&limit=1');
+      if(revision!==generation||scoped!==app.value)return;
+      for(const [key] of options) controls[key].checked=row[key]??!['announcement_published','notification_invite_enabled','review_enabled','audio_enabled','app_open_enabled'].includes(key);
+      const placementFlags=[...bannerKeys.map(key=>key+'_banner_enabled'),...feedKeys.map(key=>key+'_enabled')];
+      for(const key of placementFlags) controls[key].checked=row.ad_placements?.[key]!==false;
+      controls.studio_rewarded_enabled.checked=row.ad_placements?.studio_rewarded_enabled===true;
+      for(const [key,[,,fallback]] of Object.entries(adLimits)) controls[key].value=row.ad_placements?.[key]??fallback;
+      controls.interstitial_transitions.value=row.interstitial_transitions??3;
+      controls.fullscreen_cooldown_seconds.value=row.fullscreen_cooldown_seconds??180;
+      controls.review_min_actions.value=row.review_min_actions??4;
+      controls.review_cooldown_days.value=row.review_cooldown_days??45;
+      controls.studio_layouts.value=JSON.stringify(row.studio_layouts??[],null,2);
+      controls.audio_tracks.value=JSON.stringify(row.audio_tracks??[],null,2);
+      for(const key of ['announcement_from','announcement_until']) controls[key].value=localDate(row[key]);
+      for(const lang of ['es','en']){
+        controls['title_'+lang].value=row.announcement?.title?.[lang]??'';
+        controls['body_'+lang].value=row.announcement?.body?.[lang]??'';
+      }
+      controls.target.value=row.announcement?.target??'general';
+      controls.destination.value=row.announcement?.id??'';
+      experienceApp=scoped;experience.hidden=false;
+    }catch{if(revision===generation)status.textContent='App experience controls are unavailable.';}
+  });
+  experience.addEventListener('submit',async(event)=>{
+    event.preventDefault();
+    if(!token||experienceApp!==app.value||saveExperience.disabled)return;
+    const revision=generation;
+    saveExperience.disabled=true;
+    try{
+      const from=controls.announcement_from.value, until=controls.announcement_until.value;
+      const title={},body={};
+      for(const lang of ['es','en']){
+        title[lang]=controls['title_'+lang].value.trim();
+        body[lang]=controls['body_'+lang].value.trim();
+        if(Boolean(title[lang])!==Boolean(body[lang]))throw Error('Enter both title and message for each language.');
+      }
+      const target=controls.target.value.trim()||'general';
+      const id=controls.destination.value.trim();
+      const valid=target==='general'?!id:
+        ['news','poll'].includes(target)?/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id):
+        ['wallpaper','collection'].includes(target)&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id);
+      if(!valid)throw Error('Enter a valid destination.');
+      if(controls.announcement_published.checked&&(!from||!until||from>=until||(!title.es&&!title.en))){
+        throw Error('Published announcements require text and a valid publication window.');
+      }
+      if(controls.announcement_published.checked&&
+        !window.confirm('Make this announcement visible for '+experienceApp+' during its scheduled window?'))return;
+      const layouts=JSON.parse(controls.studio_layouts.value||'[]');
+      if(!Array.isArray(layouts)||layouts.length>8||JSON.stringify(layouts).length>8000||
+        new Set(layouts.map(item=>item?.id)).size!==layouts.length||
+        layouts.some(item=>!item||!/^[a-z0-9_-]{1,48}$/.test(item.id)||!Number.isInteger(item.width)||
+          !Number.isInteger(item.height)||item.width<1||item.height<1||item.width>4096||item.height>4096||
+          item.width*item.height>12*1024*1024||!Array.isArray(item.layers)||item.layers.length<1||
+          item.layers.length>12||item.layers.some(layer=>!layer||!['name','number'].includes(layer.slot)||
+            ![layer.x,layer.y,layer.size].every(Number.isFinite)||layer.x<0||layer.x>1||
+            layer.y<0||layer.y>1||layer.size<=0||layer.size>.25)))throw Error('Enter valid Studio layouts.');
+      const tracks=JSON.parse(controls.audio_tracks.value||'[]');
+      if(!Array.isArray(tracks)||tracks.length>40||JSON.stringify(tracks).length>32000||
+        tracks.some(track=>!track||typeof track!=='object'||typeof track.approved!=='boolean'||
+          (track.approved && (typeof track.rights_reference!=='string'||!track.rights_reference.trim()||
+          !Number.isFinite(Date.parse(track.expires_at))||!track.title||(!track.title.en&&!track.title.es)||
+          typeof track.url!=='string'||!/^https:\/\//.test(track.url)))||
+          (track.asset_id!=null&&!/^[a-z0-9-]{1,64}$/.test(track.asset_id))||
+          (track.permitted_uses!=null&&(!Array.isArray(track.permitted_uses)||
+            track.permitted_uses.some(use=>!['preview','download','ringtone','welcome','match_start',
+              'match_reminder','goal','full_time','victory','news','poll','wallpaper','fixture_update'].includes(use))))))
+        throw Error('Approved audio needs HTTPS, a localized title, rights evidence and expiration.');
+      if(controls.audio_enabled.checked && !window.confirm('Show approved audio in '+experienceApp+'?'))return;
+      const placementFlags=[...bannerKeys.map(key=>key+'_banner_enabled'),...feedKeys.map(key=>key+'_enabled')];
+      const placements=Object.fromEntries(placementFlags.map(key=>[key,controls[key].checked]));
+      placements.studio_rewarded_enabled=controls.studio_rewarded_enabled.checked;
+      for(const [key,[min,max]] of Object.entries(adLimits)){
+        const limit=Number(controls[key].value);
+        if(!Number.isInteger(limit)||limit<min||limit>max)throw Error('Enter advertising limits within the displayed range.');
+        placements[key]=limit;
+      }
+      const value={app_id:experienceApp,
+        ...Object.fromEntries(options.map(([key])=>[key,controls[key].checked])),
+        interstitial_transitions:Number(controls.interstitial_transitions.value),
+        fullscreen_cooldown_seconds:Number(controls.fullscreen_cooldown_seconds.value),
+        ad_placements:placements,
+        review_min_actions:Number(controls.review_min_actions.value),
+        review_cooldown_days:Number(controls.review_cooldown_days.value),
+        studio_layouts:layouts,
+        audio_tracks:tracks,
+        announcement: title.es||title.en?{title,body,target,id}:null,
+        announcement_from:from?new Date(from).toISOString():null,
+        announcement_until:until?new Date(until).toISOString():null};
+      await request('/rest/v1/fan_app_experience?on_conflict=app_id',{
+        method:'POST',body:value,headers:{Prefer:'resolution=merge-duplicates,return=minimal'}});
+      if(revision===generation)status.textContent='App experience saved.';
+    }catch(error){if(revision===generation)status.textContent=error.message||'Save failed.';}
+    finally{saveExperience.disabled=false;}
+  });
+  stop.addEventListener('click',async()=>{
+    const scoped=app.value, revision=generation;
+    if(!token||!scoped||!window.confirm('Disable new notification sends for '+scoped+'?'))return;
+    stop.disabled=true;
+    try{
+      const changed=await request('/rest/v1/rpc/fan_stop_notifications',{method:'POST',body:{p_app:scoped}});
+      if(revision===generation)status.textContent=changed===true?'Notification sends disabled.':'This app has no notification configuration.';
+    }catch{if(revision===generation)status.textContent='Notification stop could not be confirmed.';}
+    finally{stop.disabled=false;}
+  });
+  const standings=el('details');
+  standings.append(el('summary','Verified standings snapshots'));
+  const standingsStatus=el('p');
+  standingsStatus.setAttribute('role','status');
+  function standingsInput(label,type='input'){
+    const row=el('label',label),input=el(type);
+    row.append(input);standings.append(row);return input;
+  }
+  const season=standingsInput('Season UUID');
+  const stage=standingsInput('Stage');
+  const group=standingsInput('Group');
+  const snapshot=standingsInput('Authoritative snapshot JSON (source, rights, roster and ranked rows)','textarea');
+  snapshot.rows=8;
+  const action=(label)=>{
+    const button=el('button',label);button.type='button';standings.append(button);return button;
+  };
+  const loadStanding=action('Load staged snapshot');
+  const stageStanding=action('Stage snapshot');
+  const publishStanding=action('Publish reviewed revision');
+  standings.append(standingsStatus);container.append(standings);
+  let standingReview;
+  publishStanding.disabled=true;
+  function invalidateStanding(){
+    standingReview=null;publishStanding.disabled=true;
+  }
+  for(const element of [app,season,stage,group,snapshot]){
+    element.addEventListener('input',invalidateStanding);
+    element.addEventListener('change',invalidateStanding);
+  }
+  const scope=()=>({p_app:app.value,p_season:season.value.trim(),
+    p_stage:stage.value.trim(),p_group:group.value.trim()});
+  async function standingAction(kind){
+    const chosen=scope(), current=JSON.stringify(chosen), revision=generation;
+    try{
+      if(!token||!chosen.p_app||!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(chosen.p_season)||
+         !chosen.p_stage||!chosen.p_group)throw Error('Select an app, season, stage and group.');
+      if(kind==='publish'&&(!standingReview||standingReview.scope!==current||
+          !window.confirm('Publish this exact reviewed standings revision?')))return;
+      const data=kind==='stage'?JSON.parse(snapshot.value):null;
+      const expected=kind==='publish'?standingReview.revision:null;
+      invalidateStanding();
+      const result=await request('/rest/v1/rpc/football_standing_snapshot_review',{
+        method:'POST',body:{...chosen,p_snapshot:data,p_expected:expected},
+      });
+      if(revision!==generation||JSON.stringify(scope())!==current)return;
+      if(!result){standingsStatus.textContent='No staged snapshot.';return;}
+      if(result.snapshot)snapshot.value=JSON.stringify(result.snapshot,null,2);
+      if(result.published){standingsStatus.textContent='Published '+result.rows+' reviewed rows.';return;}
+      if(!/^[a-f0-9]{64}$/.test(result.revision))throw Error('Unexpected snapshot revision.');
+      standingReview={scope:current,revision:result.revision};
+      publishStanding.disabled=false;
+      standingsStatus.textContent='Staged revision '+result.revision;
+    }catch(error){standingsStatus.textContent=error.message||'Snapshot action failed.';}
+  }
+  loadStanding.addEventListener('click',()=>standingAction('load'));
+  stageStanding.addEventListener('click',()=>standingAction('stage'));
+  publishStanding.addEventListener('click',()=>standingAction('publish'));
+
+  const football=el('details');
+  football.append(el('summary','Football operations'));
+  const footballStatus=el('pre');
+  const controlsByFlag={};
+  for(const [flag,label] of [
+    ['live_scores_enabled','Live scores'],['standings_enabled','Standings'],
+    ['notifications_enabled','Match notices'],['reminder_notifications','Reminders'],
+    ['kickoff_notifications','Kickoff'],['fulltime_notifications','Final results'],
+    ['goal_notifications','Confirmed goals'],
+    ['generation_enabled','Generate editorial drafts'],['publishing_enabled','Allow reviewed publishing'],
+    ['automatic_enabled','Allow verified automation'],
+  ]){
+    const line=el('label',label),input=el('input');
+    input.type='checkbox';input.disabled=true;line.append(input);
+    controlsByFlag[flag]=input;football.append(line);
+  }
+  const refreshFootball=el('button','Load football controls');
+  const saveFootball=el('button','Save app controls');
+  refreshFootball.type=saveFootball.type='button';saveFootball.disabled=true;
+  football.append(refreshFootball,saveFootball,footballStatus);container.append(football);
+  let loadedFootball;
+  app.addEventListener('change',()=>{
+    loadedFootball=null;saveFootball.disabled=true;
+    for(const input of Object.values(controlsByFlag))input.disabled=true;
+  });
+  async function footballControls(patch){
+    const selected=app.value,revision=generation;
+    if(!token||!selected||patch&&loadedFootball?.app!==selected)return;
+    try{
+      const result=await request('/rest/v1/rpc/football_dashboard_controls',{
+        method:'POST',body:{p_app:selected,p_patch:patch},
+      });
+      if(revision!==generation||app.value!==selected)return;
+      if(!result||result.app_id!==selected){footballStatus.textContent='No football configuration.';return;}
+      loadedFootball={app:selected,flags:result.flags};saveFootball.disabled=false;
+      for(const [name,input] of Object.entries(controlsByFlag)){
+        input.checked=result.flags[name]===true;input.disabled=typeof result.flags[name]!=='boolean';
+      }
+      footballStatus.textContent=JSON.stringify({
+        sharedScopeEnabled:result.shared_scope_enabled,globalGates:result.operating_gates,jobs:result.jobs,
+      },null,2);
+    }catch(error){footballStatus.textContent=error.message||'Football controls unavailable.';}
+  }
+  refreshFootball.addEventListener('click',()=>footballControls(null));
+  saveFootball.addEventListener('click',()=>{
+    if(window.confirm('Save football controls for '+app.value+'?')){
+      const changes=Object.entries(controlsByFlag).filter(([name,input])=>!input.disabled&&input.checked!==loadedFootball?.flags[name]);
+      if(changes.length)footballControls(Object.fromEntries(changes.map(([name,input])=>[name,input.checked])));
+    }
+  });
+
+  sync();
+})();
+
+</script>
+</html>
