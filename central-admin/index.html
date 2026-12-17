@@ -1007,6 +1007,7 @@ upload.onsubmit = event => {
     psgField(kind+'_reward_ids',kind+' IDs eligible for ad-free actions (comma separated)','text');
   }
   for(const action of transitions)psgField(action+'_interstitial_enabled','After '+action.replaceAll('_',' '),'checkbox');
+  psgField('wallpaper_reward_all','Offer ad-free actions across the published wallpaper catalog','checkbox');
   psgField('audio_feed_enabled','Native: audio feed','checkbox');
   const psgLimits={
     audio_feed_interval:[6,10,'Sounds before native ad'],
@@ -1112,7 +1113,7 @@ upload.onsubmit = event => {
       if(scoped==='psg'){
         for(const key of psgFields){
           const input=controls[key], value=loadedPlacements[key];
-          if(input.type==='checkbox')input.checked=key.endsWith('_rewarded_enabled')?value===true:value!==false;
+          if(input.type==='checkbox')input.checked=(key.endsWith('_rewarded_enabled')||key==='wallpaper_reward_all')?value===true:value!==false;
           else if(input.type==='number')input.value=value??psgLimits[key][0];
           else input.value=Array.isArray(value)?value.join(', '):'';
         }
@@ -1181,7 +1182,7 @@ upload.onsubmit = event => {
       if(!Array.isArray(tracks)||tracks.length>40||JSON.stringify(tracks).length>32000||
         tracks.some(track=>!track||typeof track!=='object'||typeof track.approved!=='boolean'||
           (track.approved && (typeof track.rights_reference!=='string'||!track.rights_reference.trim()||
-          !Number.isFinite(Date.parse(track.expires_at))||!track.title||(!track.title.en&&!track.title.es)||
+          (!(experienceApp==='psg'&&track.expires_at==='infinity')&&!Number.isFinite(Date.parse(track.expires_at)))||!track.title||(!track.title.en&&!track.title.es)||
           typeof track.url!=='string'||!/^https:\/\//.test(track.url)))||
           (track.asset_id!=null&&!/^[a-z0-9-]{1,64}$/.test(track.asset_id))||
           (track.permitted_uses!=null&&(!Array.isArray(track.permitted_uses)||
@@ -1209,7 +1210,7 @@ upload.onsubmit = event => {
             placements[key]=limit;
           }else{
             const ids=[...new Set(input.value.split(',').map(id=>id.trim()).filter(Boolean))];
-            if(ids.length>16||ids.some(id=>!/^[a-z0-9-]{1,80}$/.test(id)))throw Error('Use up to 16 lowercase catalog IDs per list.');
+            if(ids.some(id=>!/^[a-z0-9-]{1,80}$/.test(id)))throw Error('Use lowercase catalog IDs or the full wallpaper catalog switch.');
             placements[key]=ids;
           }
         }
