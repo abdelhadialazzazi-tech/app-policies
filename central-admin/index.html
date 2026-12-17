@@ -993,6 +993,33 @@ upload.onsubmit = event => {
   for(const key of bannerKeys) experienceField(key+'_banner_enabled','Banner: '+key.replaceAll('_',' '),'checkbox');
   for(const key of feedKeys) experienceField(key+'_enabled','Native: '+key.replaceAll('_',' '),'checkbox');
   experienceField('studio_rewarded_enabled','Studio optional rewarded ad','checkbox');
+  // PSG only. Keep other clubs on their existing form and defaults.
+  const mediaKinds=['wallpaper','ringtone'];
+  const transitions=['album','studio','wallpaper_download','wallpaper_apply','ringtone_download','ringtone_set'];
+  const psgFields=[];
+  let loadedPlacements={};
+  function psgField(key,label,type){
+    experienceField(key,label,type);
+    psgFields.push(key);
+  }
+  for(const kind of mediaKinds){
+    psgField(kind+'_rewarded_enabled','Optional '+kind+' reward','checkbox');
+    psgField(kind+'_reward_ids',kind+' IDs eligible for ad-free actions (comma separated)','text');
+  }
+  for(const action of transitions)psgField(action+'_interstitial_enabled','After '+action.replaceAll('_',' '),'checkbox');
+  psgField('audio_feed_enabled','Native: audio feed','checkbox');
+  const psgLimits={
+    audio_feed_interval:[6,10,'Sounds before native ad'],
+    app_open_background_seconds:[180,3600,'Minimum seconds in background'],
+    album_min_previews:[2,20,'Album previews before exit counts'],
+    wallpaper_feed_first:[6,20,'Wallpapers before first native row'],
+    wallpaper_feed_min_count:[20,100,'Minimum album size for native ads']
+  };
+  for(const [key,[min,max,label]] of Object.entries(psgLimits)){
+    psgField(key,label,'number');
+    Object.assign(controls[key],{min,max,required:true});
+  }
+  const unsupported=['more','preview','standings','poll'].map(k=>k+'_banner_enabled');
   const adLimits={
     wallpaper_feed_interval:[8,10,10], fixture_feed_interval:[5,7,5], result_feed_interval:[5,7,5],
     news_feed_interval:[4,6,4], poll_feed_interval:[4,6,4], interstitial_session_cap:[1,3,3],
@@ -1010,7 +1037,8 @@ upload.onsubmit = event => {
   experienceField('audio_tracks','Licensed audio tracks JSON','textarea');
   experienceField('announcement_from','Starts at (local)','datetime-local');
   experienceField('announcement_until','Ends at (local)','datetime-local');
-  for(const lang of ['es','en']){
+  const announcementLanguages = id => id==='psg' ? ['fr','en','ar','es'] : ['es','en'];
+  for(const lang of ['es','en','fr','ar']){
     experienceField('title_'+lang,'Announcement title ('+lang+')','text');
     experienceField('body_'+lang,'Announcement message ('+lang+')','text');
     controls['title_'+lang].maxLength=100;
@@ -1075,6 +1103,20 @@ upload.onsubmit = event => {
       for(const [key] of options) controls[key].checked=row[key]??!['announcement_published','notification_invite_enabled','review_enabled','audio_enabled','app_open_enabled'].includes(key);
       const placementFlags=[...bannerKeys.map(key=>key+'_banner_enabled'),...feedKeys.map(key=>key+'_enabled')];
       for(const key of placementFlags) controls[key].checked=row.ad_placements?.[key]!==false;
+      loadedPlacements={...row.ad_placements};
+      for(const key of [...psgFields,...unsupported]){
+        const hidden=psgFields.includes(key)?scoped!=='psg':scoped==='psg';
+        controls[key].parentElement.hidden=hidden;
+        controls[key].disabled=hidden;
+      }
+      if(scoped==='psg'){
+        for(const key of psgFields){
+          const input=controls[key], value=loadedPlacements[key];
+          if(input.type==='checkbox')input.checked=key.endsWith('_rewarded_enabled')?value===true:value!==false;
+          else if(input.type==='number')input.value=value??psgLimits[key][0];
+          else input.value=Array.isArray(value)?value.join(', '):'';
+        }
+      }
       controls.studio_rewarded_enabled.checked=row.ad_placements?.studio_rewarded_enabled===true;
       for(const [key,[,,fallback]] of Object.entries(adLimits)) controls[key].value=row.ad_placements?.[key]??fallback;
       controls.interstitial_transitions.value=row.interstitial_transitions??3;
@@ -1084,7 +1126,16 @@ upload.onsubmit = event => {
       controls.studio_layouts.value=JSON.stringify(row.studio_layouts??[],null,2);
       controls.audio_tracks.value=JSON.stringify(row.audio_tracks??[],null,2);
       for(const key of ['announcement_from','announcement_until']) controls[key].value=localDate(row[key]);
-      for(const lang of ['es','en']){
+      for(const lang of ['ar','fr']){
+        for(const key of ['title_','body_']){
+          const input=controls[key+lang];
+          input.parentElement.hidden=scoped!=='psg';
+          input.disabled=scoped!=='psg';
+          input.value='';
+          if(lang==='ar')input.dir='rtl';
+        }
+      }
+      for(const lang of announcementLanguages(scoped)){
         controls['title_'+lang].value=row.announcement?.title?.[lang]??'';
         controls['body_'+lang].value=row.announcement?.body?.[lang]??'';
       }
@@ -1101,7 +1152,7 @@ upload.onsubmit = event => {
     try{
       const from=controls.announcement_from.value, until=controls.announcement_until.value;
       const title={},body={};
-      for(const lang of ['es','en']){
+      for(const lang of announcementLanguages(experienceApp)){
         title[lang]=controls['title_'+lang].value.trim();
         body[lang]=controls['body_'+lang].value.trim();
         if(Boolean(title[lang])!==Boolean(body[lang]))throw Error('Enter both title and message for each language.');
@@ -1112,7 +1163,7 @@ upload.onsubmit = event => {
         ['news','poll'].includes(target)?/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id):
         ['wallpaper','collection'].includes(target)&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id);
       if(!valid)throw Error('Enter a valid destination.');
-      if(controls.announcement_published.checked&&(!from||!until||from>=until||(!title.es&&!title.en))){
+      if(controls.announcement_published.checked&&(!from||!until||from>=until||!Object.values(title).some(Boolean))){
         throw Error('Published announcements require text and a valid publication window.');
       }
       if(controls.announcement_published.checked&&
@@ -1146,6 +1197,27 @@ upload.onsubmit = event => {
         if(!Number.isInteger(limit)||limit<min||limit>max)throw Error('Enter advertising limits within the displayed range.');
         placements[key]=limit;
       }
+      if(experienceApp==='psg'){
+        for(const key of unsupported)delete placements[key];
+        for(const key of psgFields){
+          const input=controls[key];
+          if(input.type==='checkbox')placements[key]=input.checked;
+          else if(input.type==='number'){
+            const limit=Number(input.value);
+            const [min,max,label]=psgLimits[key];
+            if(!Number.isInteger(limit)||limit<min||limit>max)throw Error(label+' must be between '+min+' and '+max);
+            placements[key]=limit;
+          }else{
+            const ids=[...new Set(input.value.split(',').map(id=>id.trim()).filter(Boolean))];
+            if(ids.length>16||ids.some(id=>!/^[a-z0-9-]{1,80}$/.test(id)))throw Error('Use up to 16 lowercase catalog IDs per list.');
+            placements[key]=ids;
+          }
+        }
+        for(const [key,value] of Object.entries(loadedPlacements)){
+          if(!Object.hasOwn(placements,key))placements[key]=value;
+        }
+        if(new TextEncoder().encode(JSON.stringify(placements)).length>3900)throw Error('Shorten the reward lists.');
+      }
       const value={app_id:experienceApp,
         ...Object.fromEntries(options.map(([key])=>[key,controls[key].checked])),
         interstitial_transitions:Number(controls.interstitial_transitions.value),
@@ -1155,10 +1227,22 @@ upload.onsubmit = event => {
         review_cooldown_days:Number(controls.review_cooldown_days.value),
         studio_layouts:layouts,
         audio_tracks:tracks,
-        announcement: title.es||title.en?{title,body,target,id}:null,
+        announcement: Object.values(title).some(Boolean)?{title,body,target,id}:null,
         announcement_from:from?new Date(from).toISOString():null,
         announcement_until:until?new Date(until).toISOString():null};
-      await request('/rest/v1/fan_app_experience?on_conflict=app_id',{
+      if(value.app_id==='psg'){
+        const path='/rest/v1/fan_app_experience?app_id=eq.psg';
+        const written=await request(path,{method:'PATCH',body:value,headers:{Prefer:'return=representation'}});
+        if(written?.length!==1)throw Error('PSG was not saved. Check administrator access.');
+        const [saved]=await request(path+'&limit=1');
+        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!saved||options.some(([key])=>saved[key]!==value[key])||
+          saved.interstitial_transitions!==value.interstitial_transitions||
+          saved.fullscreen_cooldown_seconds!==value.fullscreen_cooldown_seconds||
+          Object.entries(placements).some(([key,v])=>!same(saved.ad_placements?.[key],v)))
+          throw Error('PSG settings changed or did not persist. Reload before editing.');
+        loadedPlacements={...saved.ad_placements};
+      }else await request('/rest/v1/fan_app_experience?on_conflict=app_id',{
         method:'POST',body:value,headers:{Prefer:'resolution=merge-duplicates,return=minimal'}});
       if(revision===generation)status.textContent='App experience saved.';
     }catch(error){if(revision===generation)status.textContent=error.message||'Save failed.';}
